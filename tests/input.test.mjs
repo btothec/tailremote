@@ -80,7 +80,7 @@ function createStageHarness(extraOpts = {}) {
       preventDefault() { prevented = true; },
       ...props,
     };
-    emit(listeners, type, event);
+    emit(windowListeners, type, event);
     return { prevented };
   }
 
@@ -682,4 +682,42 @@ test('Non-Windows host passes Ctrl+Alt+End and Ctrl+Alt+Delete through as normal
       ['key', 'down', 'Delete'],
     ]);
   }
+});
+
+test('hardware keys reach the handler when the stage lacks keyboard focus', () => {
+  // iPadOS drops focus from the stage after a few key presses; hardware keys must
+  // still reach the remote. Regression: the listener used to be bound to the stage
+  // element only, so Super/Cmd shortcuts stopped registering until a tap refocused it.
+  const { sent, dispatchKey } = createStageHarness();
+  globalThis.document.activeElement = { tagName: 'BODY' };
+  dispatchKey('keydown', { code: 'ArrowLeft' });
+  dispatchKey('keyup', { code: 'ArrowLeft' });
+  assert.deepEqual(sent.map((e) => [e.type, e.action, e.code]), [
+    ['key', 'down', 'ArrowLeft'],
+    ['key', 'up', 'ArrowLeft'],
+  ]);
+});
+
+test('a focused text field (soft keyboard / auth) is not hijacked by the key handler', () => {
+  const { sent, dispatchKey } = createStageHarness();
+  globalThis.document.activeElement = { tagName: 'INPUT' };
+  const down = dispatchKey('keydown', { code: 'KeyA' });
+  assert.equal(down.prevented, false);
+  assert.deepEqual(sent, []);
+});
+
+test('a fresh key-down after a lost key-up releases the stuck key first (iPadOS Cmd+Left)', () => {
+  const { sent, dispatchKey } = createStageHarness();
+  // Press Cmd+Left, then release only Meta — iPadOS drops the ArrowLeft key-up,
+  // leaving the host thinking Left is still held.
+  dispatchKey('keydown', { code: 'MetaLeft', metaKey: true });
+  dispatchKey('keydown', { code: 'ArrowLeft', metaKey: true });
+  dispatchKey('keyup', { code: 'MetaLeft' });
+  // Press Left again (fresh, not a repeat): the viewer must emit a healing key-up
+  // before the key-down so the host sees a genuine press, not a repeat.
+  dispatchKey('keydown', { code: 'ArrowLeft', metaKey: true });
+  assert.deepEqual(
+    sent.filter((e) => e.type === 'key').map((e) => e.action + ' ' + e.code),
+    ['down MetaLeft', 'down ArrowLeft', 'up MetaLeft', 'up ArrowLeft', 'down ArrowLeft'],
+  );
 });

@@ -169,6 +169,15 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
       return true;
     }
+    // Heal a stuck key: a fresh (non-repeat) key-down for a key we still think is
+    // held means the previous key-up was lost — iPadOS drops the key-up for the
+    // non-modifier key in combos like Cmd+Left. Release it first so the host sees a
+    // genuine fresh press; otherwise it arrives as a key repeat and shortcuts stop
+    // re-triggering.
+    if (!repeat && wireHeld.has(code)) {
+      transmit({ type: 'key', action: 'up', code, modifiers: wireModMask() | caps, repeat: false });
+      wireHeld.delete(code);
+    }
     const outMods = (bit ? (wireModMask() | bit) : (wireModMask() | (flags & 0x0f))) | caps;
     const ok = transmit({ type: 'key', action: 'down', code, modifiers: outMods, repeat: Boolean(repeat) });
     if (ok === false) {
@@ -383,6 +392,17 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   );
 
   function hardwareKey(event) {
+    // hardwareKey is bound at the window level (see listeners below) so hardware
+    // keys keep working even when the stage momentarily loses keyboard focus —
+    // iPadOS moves focus away after a few key presses, which previously made
+    // Super/Cmd shortcuts stop registering until the user tapped the screen again.
+    // Skip when a real text field outside the stage owns focus (soft keyboard,
+    // auth/PIN field) so typing there is never hijacked or double-sent.
+    const active = document.activeElement;
+    if (active && active !== stage &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+      return;
+    }
     if (!event.code || event.code === 'Unidentified') return;
     const down = event.type === 'keydown';
     if (down && getHost?.()?.platform === 'windows' &&
@@ -429,8 +449,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
     key(down ? 'down' : 'up', event.code, eventModifiers(event), event.repeat);
   }
-  stage.addEventListener('keydown', hardwareKey);
-  stage.addEventListener('keyup', hardwareKey);
+  window.addEventListener('keydown', hardwareKey);
+  window.addEventListener('keyup', hardwareKey);
   window.addEventListener('paste', (event) => {
     if (!onBeforePaste || !pendingPaste) return;
     if (document.activeElement !== stage && !stage.contains(document.activeElement)) return;
