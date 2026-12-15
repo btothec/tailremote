@@ -78,6 +78,23 @@ Or, if you prefer the traditional way:
 
 > **Restrictive Tailscale grants / firewalls:** the web UI uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Allow both from viewer to host so ICE does not stall at `checking`.
 
+### Following the focused monitor (Omarchy / Hyprland host)
+
+Multi-monitor users can make every live session re-target to whichever output
+Hyprland has focused — move with `Super+arrows` on the viewer and the stream
+follows within a second, without reconnecting. Opt-in via the user service:
+
+```ini
+# ~/.config/systemd/user/tailremote-host.service.d/follow.conf
+[Service]
+Environment=TAILREMOTE_FOLLOW_FOCUS=1
+```
+
+then `systemctl --user daemon-reload && systemctl --user restart tailremote-host.service`.
+The TAILREMOTE headless output is intentionally exempt so virtual-display flows keep
+their explicit target; each re-target reuses the same capture-rebind path as the
+viewer's manual display switch (input remap + forced keyframe).
+
 <br />
 
 ## How It Compares

@@ -1,5 +1,6 @@
 #include "tr_host_internal.h"
 #include "tr_settings.h"
+#include "tr_proc.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -317,6 +318,51 @@ static void cleanup_idle_virtual_display(tr_host_t *host) {
     pthread_mutex_unlock(&host->vdisp_mu);
 }
 
+static bool host_follow_active_display(char *out, size_t cap) {
+    const char *argv[] = {"hyprctl", "-j", "monitors", NULL};
+    char *json = NULL;
+    size_t len = 0;
+    int ec = 0;
+    if (tr_proc_capture(argv, 2000, 1024u * 1024u, false, &json, &len, &ec) != 0 || !json) {
+        return false;
+    }
+    bool ok = false;
+    tr_jv_t *root = tr_json_parse(json, len);
+    free(json);
+    if (tr_jv_is_arr(root)) {
+        size_t n = tr_jv_len(root);
+        for (size_t i = 0; i < n; ++i) {
+            const tr_jv_t *m = tr_jv_at(root, i);
+            if (!tr_jv_is_obj(m) || tr_jv_bool(tr_jv_get(m, "disabled"), false)) continue;
+            if (!tr_jv_bool(tr_jv_get(m, "focused"), false)) continue;
+            const char *name = tr_jv_str(tr_jv_get(m, "name"), "");
+            if (name[0] && strcmp(name, "TAILREMOTE") != 0) {
+                snprintf(out, cap, "%s", name);
+                ok = true;
+            }
+            break;
+        }
+    }
+    tr_json_free(root);
+    return ok;
+}
+
+static void tr_host_follow_focus_check(tr_host_t *host) {
+    char active[64];
+    if (!host_follow_active_display(active, sizeof(active))) return;
+    pthread_mutex_lock(&host->mu);
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (!s || !atomic_load(&s->connected) || atomic_load(&s->tearing_down)) continue;
+        if (strcmp(s->display_id, active) == 0) continue;
+        if (tr_host_session_set_display(s, active) == 0) {
+            fprintf(stderr, "[tailremote] follow-focus: session %s -> %s\n",
+                    s->id[0] ? s->id : "?", active);
+        }
+    }
+    pthread_mutex_unlock(&host->mu);
+}
+
 static void *reaper_thread_main(void *arg) {
     tr_host_t *host = (tr_host_t *)arg;
     uint64_t last_ts_check_ms = tr_host_now_ms();
@@ -337,17 +383,27 @@ static void *reaper_thread_main(void *arg) {
         bool idle_pending = host->dynamic_headless && host->headless_name[0] != '\0' &&
                             (host->idle_since_ms > 0 || host->vdisp_lease_until_ms > 0);
         pthread_mutex_unlock(&host->mu);
+        bool follow_pending = false;
+        if (host->follow_focus) {
+            pthread_mutex_lock(&host->mu);
+            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+                tr_session_t *s = host->sessions[i];
+                if (s && atomic_load(&s->connected)) { follow_pending = true; break; }
+            }
+            pthread_mutex_unlock(&host->mu);
+        }
         pthread_mutex_lock(&host->reaper_mu);
         if (host->reaper_stop) break;
 
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        ts.tv_sec += idle_pending ? 1 : (ts_needs_recovery ? 4 : 5);
+        ts.tv_sec += (idle_pending || follow_pending) ? 1 : (ts_needs_recovery ? 4 : 5);
         pthread_cond_timedwait(&host->reaper_cv, &host->reaper_mu, &ts);
         if (host->reaper_stop) break;
         pthread_mutex_unlock(&host->reaper_mu);
 
         tr_host_reap_stale_sessions(host);
+        if (follow_pending) tr_host_follow_focus_check(host);
         cleanup_idle_virtual_display(host);
         uint64_t now = tr_host_now_ms();
         bool periodic_check = (now >= last_ts_check_ms && (now - last_ts_check_ms) >= 30000ULL);
@@ -370,6 +426,11 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     host->cfg = *cfg;
     if (host->cfg.https_port == 0) host->cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
     if (host->cfg.port == 0) host->cfg.port = 7442;
+
+    {
+        const char *ff = getenv("TAILREMOTE_FOLLOW_FOCUS");
+        host->follow_focus = ff && ff[0] != '\0' && strcmp(ff, "0") != 0;
+    }
 
     if (cfg->web_dir && cfg->web_dir[0]) {
         snprintf(host->web_dir, sizeof(host->web_dir), "%s", cfg->web_dir);

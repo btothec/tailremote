@@ -91,6 +91,7 @@ struct tr_host {
     uint64_t vdisp_lease_until_ms;
     bool serve_started;
     bool serve_owned;
+    bool follow_focus;
 
     tailhttp_server_t *http;
     tailhttp_server_t *direct_http;
@@ -153,6 +154,9 @@ void tr_host_handle_wake(tr_host_t *host, tailhttp_conn_t *conn,
 tailrtc_t *tr_host_create_rtc(tr_session_t *s);
 tr_capture_t *tr_host_create_capture(tr_session_t *s);
 void tr_host_start_audio(tr_session_t *s);
+/* Re-target a live session to another hyprland output (capture rebind + input
+ * remap + forced IDR). Caller must hold host->mu. Returns 0 on success. */
+int tr_host_session_set_display(tr_session_t *s, const char *disp_id);
 void tr_host_teardown_session_resources(tr_session_t *s);
 
 /* tr_host_offer.c */

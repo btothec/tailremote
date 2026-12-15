@@ -273,28 +273,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
         int new_fps = s->fps;
         const tr_jv_t *fv = tr_jv_get(body, "fps");
         if (fv && tr_host_parse_valid_fps(fv, &new_fps)) s->fps = new_fps;
-        pthread_mutex_lock(&s->media_mu);
-        tr_capture_t *old_cap = s->cap;
-        s->cap = NULL;
-        pthread_mutex_unlock(&s->media_mu);
-        if (old_cap) {
-            tr_capture_stop(old_cap);
-            tr_capture_destroy(old_cap);
-        }
-        snprintf(s->display_id, sizeof(s->display_id), "%s", disp_id);
-        if (s->input) {
-            tr_input_set_output(s->input, s->display_id);
-        }
-        tr_capture_t *new_cap = tr_host_create_capture(s);
-        int crc = new_cap ? tr_capture_start(new_cap) : -1;
-        if (crc == 0) {
-            pthread_mutex_lock(&s->media_mu);
-            s->cap = new_cap;
-            pthread_mutex_unlock(&s->media_mu);
-        } else if (new_cap) {
-            tr_capture_destroy(new_cap);
-        }
-        atomic_store(&s->force_idr, true);
+        int crc = tr_host_session_set_display(s, disp_id);
         pthread_mutex_unlock(&host->mu);
         tr_json_free(body);
         if (crc != 0) {
@@ -306,6 +285,33 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     tailhttp_send_error(conn, 404, "Not found", NULL, false);
+}
+
+int tr_host_session_set_display(tr_session_t *s, const char *disp_id) {
+    if (!s || !disp_id || !disp_id[0]) return -1;
+    pthread_mutex_lock(&s->media_mu);
+    tr_capture_t *old_cap = s->cap;
+    s->cap = NULL;
+    pthread_mutex_unlock(&s->media_mu);
+    if (old_cap) {
+        tr_capture_stop(old_cap);
+        tr_capture_destroy(old_cap);
+    }
+    snprintf(s->display_id, sizeof(s->display_id), "%s", disp_id);
+    if (s->input) {
+        tr_input_set_output(s->input, s->display_id);
+    }
+    tr_capture_t *new_cap = tr_host_create_capture(s);
+    int crc = new_cap ? tr_capture_start(new_cap) : -1;
+    if (crc == 0) {
+        pthread_mutex_lock(&s->media_mu);
+        s->cap = new_cap;
+        pthread_mutex_unlock(&s->media_mu);
+    } else if (new_cap) {
+        tr_capture_destroy(new_cap);
+    }
+    atomic_store(&s->force_idr, true);
+    return crc;
 }
 
 static void compute_virtual_pixels(int logical_w, int logical_h, bool hidpi,
